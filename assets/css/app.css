@@ -328,3 +328,4 @@ kbd { font: 700 .75rem var(--f-body); border: 1px solid currentColor; border-rad
   .sky.shake { animation: none; }
 }
 .row .what em.best { display: inline-block; margin-left: 8px; font-style: normal; font-weight: 700; font-size: var(--step--1); color: var(--navy); background: var(--tape-2); padding: 0 6px; border-radius: 3px; }
+.msg-b .ask { background: var(--tape-2); border-left: 4px solid var(--tape); padding: 8px 12px; border-radius: 0 var(--radius-s) var(--radius-s) 0; margin: 8px 0 4px; }

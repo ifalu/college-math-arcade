@@ -66,6 +66,20 @@
   // ---------- rendering ----------
   const log = () => document.getElementById('log');
   let pending = null; // quick-check question awaiting an answer
+  let coach = null;   // step-by-step problem in progress
+  let ctx = null;     // section currently being discussed
+  let offer = null;   // what a reply of "yes" should do
+  let lastPlan = null;
+  const PH = 'Ask a question or type a problem, like 3x + 15 = 45';
+  const setPh = (t) => { const q = document.getElementById('q'); if (q) q.placeholder = t || PH; };
+  const praise = () => pick(['Yes.', 'Right.', 'Exactly.', 'Good.', 'Nice work.', 'That’s it.']);
+  const UNITWORDS = /^(in|inches?|ft|feet|foot|cm|mm|m|km|kg|g|mg|lb|lbs|oz|l|ml|degrees?|radians?|rad|pi|yes|no|none|x|y|percent|units?|sq|square|cubic|and|or|is|it|its|i|think|got|maybe)$/i;
+  function looksLikeAnswer(t) {
+    const s = t.trim(); if (!s || s.length > 48 || /\?\s*$/.test(s)) return false;
+    const words = (s.match(/[a-z]{2,}/gi) || []).filter((w) => !UNITWORDS.test(w));
+    if (words.length > 1) return false;
+    return !!(COACH.readNum(s) || /^\s*[<>≤≥]=?\s*$/.test(s) || /^-?[\d.]+(\s*,\s*-?[\d.]+)+$/.test(s.replace(/[−–]/g, '-')) || /^(yes|no|none)$/i.test(s) || /^[\d\s\/]+$/.test(s) || CM.parseNumber(s) === CM.parseNumber(s));
+  }
   function bot(html, chips) {
     const el = document.createElement('div'); el.className = 'msg-b'; el.innerHTML = html + (chips && chips.length ? `<div class="chips">${chips.map((c, i) => `<button type="button" data-i="${i}">${esc(c.label)}</button>`).join('')}</div>` : '');
     if (chips) el.querySelectorAll('[data-i]').forEach((b) => (b.onclick = () => chips[+b.dataset.i].run()));
@@ -85,6 +99,7 @@
   const links = (s) => `<p style="margin-top:10px">${s.plus ? '' : `<a class="btn" href="explore.html?s=${encodeURIComponent(s.id)}">${ICON.explore}Explore it</a> `}<a class="btn go" href="game.html?s=${encodeURIComponent(s.id)}">${ICON.play}Practice with ${esc(s.game)}</a></p>`;
   const readList = (s) => `<h4>Read more in the textbook</h4><ul>${s.learn.read.map((r) => `<li><a href="${r.u}" target="_blank" rel="noopener">${esc(r.t)}</a></li>`).join('')}</ul>`;
   function overview(s, lead) {
+    ctx = s; offer = () => quick(s);
     const L = s.learn;
     const passages = (window.KB_TEXT || []).filter((t) => t.sec === s.id).slice(0, 1);
     bot(`${lead ? `<p>${esc(lead)}</p>` : ''}<h4>${esc(secName(s))}</h4><p>${esc(L.big)}</p>
@@ -94,10 +109,12 @@
       ${readList(s)}${links(s)}`, chipsFor(s));
   }
   function example(s) {
+    ctx = s;
     const q = s.gen(pick([1, 2]));
     bot(`<h4>Another example</h4><p><b>${esc(q.prompt)}</b></p>${q.viz || ''}<p>${esc(q.hint || '')}</p><p>${esc(q.why || '')}</p>`, chipsFor(s));
   }
   function quick(s) {
+    ctx = s; coach = null;
     const q = s.gen(pick([1, 2]));
     pending = { s, q, tries: 0 };
     bot(`<h4>Quick check</h4><p><b>${esc(q.prompt)}</b></p>${q.viz || ''}${q.type === 'choice' ? `<p>Type one of: ${q.choices.map(esc).join(' | ')}</p>` : '<p>Type your answer below.</p>'}`);
@@ -109,21 +126,118 @@
     bot(`<p>${esc(lead)}</p>`, COURSE.map((id) => { const s = UI.sec(id); return { label: s.id === '5' ? 'Ch 5' : s.id, run: () => overview(s) }; }));
   }
 
+  // ---------- step-by-step coaching ----------
+  const coachChips = () => [
+    { label: 'Hint', run: () => { user('Hint'); coachHint(); } },
+    { label: 'Why this step?', run: () => { user('Why this step?'); coachWhy(); } },
+    { label: 'Show me this step', run: () => { user('Show me this step'); coachShow(); } },
+    { label: 'Stop', run: () => { user('Stop'); coachStop(); } }
+  ];
+  function coachAsk(lead) {
+    const P = coach.plan, st = P.steps[coach.i];
+    bot(`${lead || ''}${st.say ? `<p>${st.say}</p>` : ''}<p class="ask"><b>Step ${coach.i + 1}${P.steps.length > 1 ? ' of ' + P.steps.length : ''}.</b> ${st.ask}</p>`, coachChips());
+    setPh('Type your answer, or ask for a hint');
+  }
+  function startCoach(plan, lead) {
+    pending = null; coach = { plan, i: 0, tries: 0 }; lastPlan = plan; offer = null;
+    const s = UI.sec(plan.sec); if (s) ctx = s;
+    coachAsk(`${lead ? `<p>${lead}</p>` : ''}<h4>${plan.title}</h4>${plan.intro ? `<p>${plan.intro}</p>` : ''}`);
+  }
+  function coachNext(lead) {
+    coach.i++; coach.tries = 0;
+    if (coach.i < coach.plan.steps.length) return coachAsk(lead);
+    const P = coach.plan; coach = null; setPh();
+    const s = UI.sec(P.sec);
+    offer = P.similar ? () => { const t = P.similar(); const np = COACH.detect(t); if (np && !np.fail) startCoach(np, `Here’s one like it: <b>${esc(t)}</b>. You lead this time.`); } : null;
+    bot(`${lead || ''}<p>${P.done}</p>${P.similar ? '<p>Want to try a similar one on your own?</p>' : ''}`, [
+      ...(P.similar ? [{ label: 'Yes, give me a similar one', run: () => { user('Yes, give me a similar one'); offer(); } }] : []),
+      ...(s ? [{ label: `Review ${s.plus ? s.title : 'Section ' + s.id}`, run: () => { user(`Review ${s.plus ? s.title : 'Section ' + s.id}`); overview(s); } }, { label: `Practice with ${s.game}`, run: () => { location.href = `game.html?s=${encodeURIComponent(s.id)}`; } }] : [])
+    ]);
+  }
+  function coachHint() { const st = coach.plan.steps[coach.i]; bot(`<p>Hint: ${esc(st.hint || 'Do just this one small step.')}</p><p>Give it a try.</p>`, coachChips()); }
+  function coachWhy() { const st = coach.plan.steps[coach.i]; bot(`<p>${esc(st.why || 'Each step makes the problem a little simpler without changing its answer.')}</p><p>So, ${st.ask.charAt(0).toLowerCase() + st.ask.slice(1)}</p>`, coachChips()); }
+  function coachShow() { const st = coach.plan.steps[coach.i]; coachNext(`<p>Here’s that step: <b>${esc(st.show)}</b>. ${st.after || ''}</p>`); }
+  function coachStop() { coach = null; setPh(); bot('<p>No problem, we can stop there. Ask me about a topic or type another problem whenever you’re ready.</p>'); }
+  function coachAnswer(text) {
+    const st = coach.plan.steps[coach.i], r = st.check(text);
+    if (r === 'ok') return coachNext(`<p><b>${praise()}</b> ${st.after || ''}</p>`);
+    if (r === 'format') return bot(`<p>I’m looking for ${/sign/.test(st.ask) ? 'a sign: <, >, ≤ or ≥' : /list/.test(st.ask) ? 'a list of numbers separated by commas' : /yes or no/.test(st.ask) ? 'yes or no' : 'a number'} here. You can also type “hint” or “show me”.</p>`.replace('<, >', '&lt;, &gt;'), coachChips());
+    if (r === 'notlow') return bot('<p>That’s the right value. Now reduce it to lowest terms.</p>', coachChips());
+    if (r === 'asfrac') return bot('<p>That’s the right value. Now write it as a fraction in lowest terms.</p>', coachChips());
+    coach.tries++;
+    if (coach.tries < 2) return bot(`<p>Not quite. ${esc(st.hint ? 'Hint: ' + st.hint : 'Check that one again.')}</p><p>Try once more.</p>`, coachChips());
+    coachNext(`<p>Not quite. Here’s that step: <b>${esc(st.show)}</b>. ${st.after || ''}</p>`);
+  }
+
+  // ---------- conversation ----------
+  function simpler(s) {
+    const L = s.learn;
+    offer = () => quick(s);
+    bot(`<p>Let’s slow down. Here is ${esc(secName(s))} in one sentence:</p><p><b>${esc(L.big)}</b></p><p>Watch it on an example: <b>${esc(L.example.prompt)}</b></p><ol>${L.example.lines.map((x) => `<li>${esc(x)}</li>`).join('')}</ol><p>Which line loses you? Tell me, or try a quick check and I’ll help as you go.</p>`, [{ label: 'Give me a quick check', run: () => quick(s) }, { label: 'Common mistakes', run: () => mistakes(s) }, { label: 'Open the guided activity', run: () => { location.href = `explore.html?s=${encodeURIComponent(s.id)}`; } }]);
+  }
+  const STARTERS = ['Solve 3x + 15 = 45', 'Convert 180 degrees to radians', 'What is 25% of 80?', 'I don’t understand 4.5'];
+  const starterChips = () => STARTERS.map((t) => ({ label: t, run: () => { user(t); reply(t); } }));
+  function small(t) {
+    const l = t.toLowerCase().trim().replace(/[.!]+$/, ''), n = l.split(/\s+/).length;
+    if (/^(hi|hello|hey|hiya|howdy|good (morning|afternoon|evening)|hola|yo)\b/.test(l) && n <= 5) { bot('<p>Hi! I can explain any section of the course, or walk you through a problem one step at a time. You do each step and I check it. What are you working on?</p>', starterChips()); return true; }
+    if (/^(how are you|how'?s it going|what'?s up|sup)\b/.test(l)) { bot('<p>Doing well, thanks for asking. Ready for some math? Type a problem or a topic and we’ll work through it.</p>', starterChips()); return true; }
+    if (/\b(thanks|thank you|thx|ty|gracias|appreciate it)\b/.test(l) && n <= 8) { offer = ctx ? () => quick(ctx) : null; bot(`<p>You’re welcome!${ctx ? ` Want a quick check on ${esc(secName(ctx))} to lock it in?` : ' Anything else you want to work on?'}</p>`, ctx ? [{ label: 'Yes, quick check', run: () => quick(ctx) }] : starterChips()); return true; }
+    if (/^(bye|goodbye|see (you|ya)|later|that'?s all|i'?m done|done for (today|now))\b/.test(l)) { bot('<p>Good luck with your studying. Come back any time. Your progress in the games stays saved on this device.</p>'); return true; }
+    if (/(who|what) are you|what can you do|how (does this|do you) work|what do you do|can you help/.test(l) && n <= 10 && !/\d/.test(l)) {
+      bot('<p>I’m the Textbook Tutor for College Mathematics. I can:</p><ul><li>Explain any section, like “I don’t understand 7.5.”</li><li>Answer concept questions, like “What is a radian?” or “Mean vs median.”</li><li>Walk you through a problem step by step: equations, inequalities, order of operations, fractions, percents, unit conversions, the Pythagorean theorem, and mean, median, mode and range.</li></ul><p>I run entirely in your browser. Nothing you type is saved or sent anywhere.</p>', starterChips()); return true;
+    }
+    if (/^(yes|yeah|yep|yup|sure|ok|okay|please|let'?s (do it|go)|go|y|sounds good|alright)\b/.test(l) && n <= 4) { if (offer) { const o = offer; offer = null; o(); } else bot('<p>Great. What would you like to work on? Type a problem or name a section.</p>', starterChips()); return true; }
+    if (/^(no|nope|nah|not now|no thanks|not really)\b/.test(l) && n <= 4) { offer = null; bot('<p>No problem. Ask me about any section, or type a problem when you have one.</p>'); return true; }
+    if (/^(another|another one|one more|more|again|next|another example|give me another|similar)\b/.test(l) && n <= 5) {
+      if (lastPlan && lastPlan.similar) { const tx = lastPlan.similar(), np = COACH.detect(tx); if (np && !np.fail) { startCoach(np, `Here’s another: <b>${esc(tx)}</b>.`); return true; } }
+      if (ctx) { example(ctx); return true; }
+    }
+    if (/(i don'?t (get|understand)( it| this| that)?$|^i'?m (so )?(confused|lost|stuck)|this is (hard|confusing)|makes no sense|still (confused|don'?t get it)|explain (it |that )?(again|differently|simpler)|^simpler$|^huh$|^what\?*$)/.test(l) && !/\d/.test(l)) {
+      if (ctx) { simpler(ctx); return true; }
+      bot('<p>That’s okay, let’s figure it out together. Which section or topic is it? You can type a section number, like 7.2, or paste the problem.</p>', starterChips()); return true;
+    }
+    if (/(do|solve|finish|answer) (my|the|all my) homework|just (give|tell) me (the )?answers?|do my test|take my (quiz|test)/.test(l)) { bot('<p>I won’t do assignments for you, but I can make them a lot easier. Type one problem and I’ll walk you through it one step at a time. You’ll do each step, and by the end you’ll know how to do the rest.</p>', starterChips()); return true; }
+    if (/\b(stupid|dumb|hate (math|this)|i suck|i'?m bad at math|give up)\b/.test(l) && !/\d/.test(l)) { bot('<p>Math feels that way to almost everyone at some point. It gets easier one small step at a time, and that’s exactly how we’ll do it. What’s the problem or topic that’s bugging you?</p>', starterChips()); return true; }
+    if (/^(cool|nice|awesome|great|lol|haha|ok cool|got it|i see|makes sense|that makes sense|oh)\b/.test(l) && n <= 4) { offer = ctx ? () => quick(ctx) : null; bot(`<p>Nice!${ctx ? ' Want to test yourself with a quick check?' : ' What’s next?'}</p>`, ctx ? [{ label: 'Yes, quick check', run: () => quick(ctx) }] : starterChips()); return true; }
+    return false;
+  }
+
   // ---------- main reply ----------
   function reply(q) {
     const text = q.trim(); if (!text) return;
+    if (coach) {
+      const l = text.toLowerCase().trim();
+      if (/^(hint|clue|help|give me a hint|i need a hint|a hint)\b/.test(l)) return coachHint();
+      if (/^why\b/.test(l) && l.split(/\s+/).length <= 6) return coachWhy();
+      if (/(^show|show me|i don'?t know|^idk|no idea|^skip|tell me|i give up|^stuck|i'?m stuck|what is it|what'?s the answer)/.test(l)) return coachShow();
+      if (/^(stop|cancel|quit|never ?mind|exit|end|start over|new question|forget it)\b/.test(l)) return coachStop();
+      if (looksLikeAnswer(text)) {
+        const st = coach.plan.steps[coach.i];
+        if (st.check(text) !== 'ok' && /[\d)a-z]\s*([+*\/^=<>×÷]|-\s*\d)\s*[\d(a-zπ]/i.test(text)) { const np = COACH.detect(text); if (np && !np.fail) return startCoach(np, 'New problem. Let’s switch to this one.'); }
+        return coachAnswer(text);
+      }
+      coach = null; setPh(); // a new question: leave the current problem and answer it
+    }
     if (pending) {
+      const pl = text.toLowerCase().trim();
+      if (/^(hint|clue|help|give me a hint|a hint)\b/.test(pl)) return bot(`<p>Hint: ${esc(pending.q.hint || 'Look back at the steps for this section.')}</p><p>Give it a try.</p>`);
+      if (/(^show|show me|i don'?t know|^idk|no idea|^skip|tell me|i give up|what'?s the answer|^why\b)/.test(pl)) { const { s: ps, q: pq } = pending; pending = null; setPh(); return bot(`<p>Here is how it works: ${esc(pq.why || '')}</p><p>Want to try another one?</p>`, [{ label: 'Yes, another quick check', run: () => quick(ps) }, ...chipsFor(ps).slice(2)]); }
+      if (!looksLikeAnswer(text) && !(pending.q.type === 'choice' && pending.q.choices.some((c) => c.toLowerCase().replace(/\s/g, '') === text.toLowerCase().replace(/\s/g, '')))) { pending = null; setPh(); return reply(text); }
       const { s, q: qq } = pending; pending.tries++;
       const raw = qq.type === 'choice' ? (qq.choices.find((c) => c.toLowerCase().replace(/\s/g, '') === text.toLowerCase().replace(/\s/g, '')) || text) : text;
       const r = check(qq, raw);
-      document.getElementById('q').placeholder = 'Ask about a topic or a section, like "I don’t understand 4.5"';
+      setPh();
       if (r.ok) { pending = null; bot(`<p><b>Correct.</b> ${esc(qq.why || '')}</p>`, chipsFor(s)); return; }
       if (pending.tries < 2 && !r.message) { bot(`<p>Not quite. Hint: ${esc(qq.hint || 'Look back at the steps.')}</p><p>Try once more.</p>`); document.getElementById('q').placeholder = 'Type your answer to the quick check'; return; }
       if (r.message && pending.tries < 2) { pending.tries--; bot(`<p>${esc(r.message)}</p>`); document.getElementById('q').placeholder = 'Type your answer to the quick check'; return; }
       pending = null; bot(`<p>Here is how it works: ${esc(qq.why || '')}</p>`, chipsFor(s)); return;
     }
-    const lower = text.toLowerCase();
-    if (/^(hi|hello|hey|help|menu|start)\b/.test(lower)) return sectionMenu('Hi. Tell me a section number, like "4.5", or a topic, like "percent increase" or "what is a radian." I explain ideas from the textbook. Pick a section to start:');
+    if (small(text)) return;
+    if (/^(menu|sections|list sections|start)$/i.test(text)) return sectionMenu('Pick a section:');
+    const plan = COACH.detect(text);
+    if (plan && !plan.fail) return startCoach(plan, pick(['Let’s do it together.', 'Good one. Let’s work through it.', 'Sure. We’ll take it one step at a time.']));
+    if (plan && plan.fail === 'nl') { const s = UI.sec('7.2'); ctx = s; return bot('<p>That one has a variable that is squared or multiplied by itself, so it isn’t a linear equation. This course solves linear equations, where x appears only to the first power. Quadratic equations come in later courses. Here is the linear-equation method:</p>', [{ label: 'Show Section 7.2', run: () => overview(s) }]); }
+    if (plan && plan.fail === 'twovar') { const s = UI.sec('10.2'); ctx = s; return bot('<p>That has two different variables, so it’s a system of equations. You need two equations to solve it. Systems are Chapter 10:</p>', ['10.1', '10.2', '10.3'].map((id) => ({ label: `${id} ${UI.sec(id).title}`, run: () => overview(UI.sec(id)) }))); }
 
     const sm = sectionFrom(text);
     if (sm && sm.explicit) {
@@ -142,12 +256,12 @@
     if (problem) {
       const hint = symbolHints(text)[0];
       const s = UI.sec(hint || (best && best.d.sec) || '7.2');
-      return overview(s, 'I won’t work out your specific problem, but I can explain the idea behind it so you can solve it yourself. Here is the concept it uses:');
+      return overview(s, 'I can’t walk through that exact kind of problem step by step yet, but here is the idea it uses. If you type a simpler piece of it, like one equation, I can coach you through that.');
     }
     if (!best || best.s < 1.2) {
       const hint = symbolHints(text)[0];
       if (hint) return overview(UI.sec(hint), 'Here is the closest topic I found:');
-      return sectionMenu('I couldn’t match that to the course textbook. Try a section number, like 7.5, or a topic, like "interval notation." Or pick a section:');
+      return bot('<p>I’m not sure I followed that. I’m best with this course’s math. You can type a problem, like <b>3x + 15 = 45</b> or <b>convert 5 ft to inches</b>, ask about a topic, like “what is a radian?”, or name a section, like 7.5.</p>', [...starterChips(), { label: 'See all sections', run: () => sectionMenu('Pick a section:') }]);
     }
     const d = best.d, s = UI.sec(d.sec);
     const also = [];
@@ -162,18 +276,18 @@
   // ---------- page ----------
   const pre = UI.param('s');
   root.innerHTML = `<div class="wrap"><p class="crumb"><a href="index.html">All sections</a> / Textbook Tutor</p>
-    <div class="page-head"><div><h1>Textbook Tutor</h1><p class="sub">Ask about any section or topic. I explain the ideas from your open textbooks.</p></div></div>
+    <div class="page-head"><div><h1>Textbook Tutor</h1><p class="sub">Ask about any topic, or type a problem and work through it step by step.</p></div></div>
     <div class="tutor"><aside class="panel">
-      <div class="notice"><b>Private by design</b>This tutor runs entirely in your browser. Nothing you type is stored or sent anywhere. It explains concepts; it will not solve your homework for you.</div>
+      <div class="notice"><b>Private by design</b>This tutor runs entirely in your browser. Nothing you type is stored or sent anywhere. It explains concepts and coaches you through problems one step at a time. You do each step; it checks your work.</div>
       <label for="pick" style="font-weight:600;display:block;margin-bottom:6px">Jump to a section</label>
       <select id="pick"><option value="">Choose a section</option>${[...COURSE, ...UI.PLUS.filter((x) => !UI.sec(x).reuse && x !== 'plus-mix')].map((id) => { const s = UI.sec(id); return `<option value="${esc(id)}">${esc(s.plus ? s.title : (s.id === '5' ? 'Ch 5' : s.id) + ' ' + s.title)}</option>`; }).join('')}</select>
       <h3 style="font-size:1.1rem;margin-top:18px">Try asking</h3>
       <div class="chips" id="ex"></div>
     </aside>
     <section class="panel chat"><div class="log" id="log" aria-live="polite"></div>
-      <form class="composer" id="cf" autocomplete="off"><label class="sr" for="q">Your question</label><textarea id="q" rows="2" placeholder="Ask about a topic or a section, like &quot;I don’t understand 4.5&quot;"></textarea><button class="btn primary" type="submit">Ask</button></form>
+      <form class="composer" id="cf" autocomplete="off"><label class="sr" for="q">Your question</label><textarea id="q" rows="2" placeholder="Ask a question or type a problem, like 3x + 15 = 45"></textarea><button class="btn primary" type="submit">Ask</button></form>
     </section></div></div>`;
-  const examples = ['I don’t understand 4.5', 'Why do you flip the inequality sign?', 'What is a radian?', 'Mean vs median', 'How do I find percent increase?', 'Elimination or substitution?'];
+  const examples = ['Solve 3x + 15 = 45', 'Convert 180 degrees to radians', 'What is 25% of 80?', 'I don’t understand 4.5', 'Why do you flip the inequality sign?', 'What is a radian?', 'Mean vs median', 'Legs 5 and 12, find the hypotenuse'];
   const ex = document.getElementById('ex');
   ex.innerHTML = examples.map((e, i) => `<button type="button" data-e="${i}">${esc(e)}</button>`).join('');
   ex.querySelectorAll('[data-e]').forEach((b) => (b.onclick = () => { const t = examples[+b.dataset.e]; user(t); reply(t); }));
@@ -182,6 +296,6 @@
   document.getElementById('cf').onsubmit = (e) => { e.preventDefault(); const t = qa.value; if (!t.trim()) return; user(t); qa.value = ''; reply(t); };
   qa.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); document.getElementById('cf').requestSubmit(); } });
   if (pre && UI.sec(pre)) overview(UI.sec(pre), 'Here is a summary of this section:');
-  else bot('<p>Hi. Ask me about any section, like "I don’t understand 7.5", or a topic, like "What is standard deviation?" I explain the ideas behind the math and point you to the textbook, a guided activity and a practice game. I won’t solve your homework problems for you, but I will help you understand how to.</p>');
+  else bot('<p>Hi! Ask me about any section, like “I don’t understand 7.5,” or a topic, like “What is standard deviation?” Or type a problem, like <b>3x + 15 = 45</b>, and we’ll solve it together one step at a time. You do each step and I check it.</p>', starterChips());
   window.__tutorReply = reply; // used by automated tests
 })();

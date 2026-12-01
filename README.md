@@ -6,7 +6,7 @@ Optional practice for the Madison College **College Mathematics** OER course she
 |---|---|---|
 | Explore | A guided, hands-on activity (sliders, diagrams, step-by-step questions) in the spirit of GeoGebra and Desmos activities | `explore.html?s=7.2` |
 | Play | A short tutorial, three practice levels (Warm-up, Build, 90-second Challenge) with stars and scores, plus two arcade games: **Meteor Defense** and **Target Gallery** | `game.html?s=7.2`, or straight to an arcade game with `game.html?s=7.2&mode=meteor` / `&mode=gallery` |
-| Textbook Tutor | A chat that explains concepts from the open textbooks. It does not solve homework problems | `tutor.html` or `tutor.html?s=7.2` |
+| Textbook Tutor | A chat that explains concepts from the open textbooks and coaches students through problems one step at a time (equations, inequalities, order of operations, fractions, percents, unit and angle conversions, Pythagorean theorem, mean/median/mode/range). The student does each step; it checks the work and offers hints, reasons and "show me" | `tutor.html` or `tutor.html?s=7.2` |
 
 The home page (`index.html`) lists every section in course order, plus a **College Math+** area for fractions, rounding, integers, order of operations and percents.
 
