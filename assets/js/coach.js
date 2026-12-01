@@ -135,13 +135,14 @@
     return Math.abs(v - e) <= tol;
   }
   // a step's answer checker: returns 'ok' | 'no' | 'format'
-  const numCheck = (exp, opt = {}) => (raw) => {
+  const numCheck = (exp, opt = {}) => { const fn = (raw) => {
     const r = readNum(raw); if (!r) return 'format';
     if (near(r.v, exp, opt.loose)) return 'ok';
     if (r.pct && near(r.v / 100, exp, opt.loose)) return 'ok';
     if (opt.alsoPct && near(r.v * 100, exp, opt.loose)) return 'ok';
     return 'no';
-  };
+  }; fn.expected = exp; return fn; };
+  const wordCheck = (good, allowed) => { const fn = (raw) => { const w = String(raw).toLowerCase().replace(/[^a-z]/g, ' ').trim().split(/\s+/).find((x) => allowed.includes(x)); if (!w) return 'format'; return good.includes(w) ? 'ok' : 'no'; }; fn.word = good[0]; return fn; };
 
   // ================= pretty printing =================
   const coef = (a, v) => {
@@ -527,6 +528,307 @@
     ], done: mx === 1 ? 'So there is <b>no mode</b>: every value appears once.' : `So the mode is <b>${esc(modes.join(' and '))}</b> (appears ${mx} times).`, similar: sim };
   }
 
+
+  // ---------- percent ⇄ decimal ⇄ fraction ----------
+  function percentConvert(t) {
+    let m;
+    if ((m = t.match(/(-?\d+)\s*\/\s*(\d+)\s*(?:as|to|into|in)\s*(?:a\s*)?(?:percent|%)/))) {
+      const f = Q(+m[1], +m[2]), dec = div(f, Q(1)), pc = mul(f, Q(100));
+      return { title: `Write ${m[1]}/${m[2]} as a percent`, sec: '3.1', intro: 'Fraction → decimal → percent.', steps: [
+        { ask: `Divide the top by the bottom. What is ${m[1]} ÷ ${m[2]}? (Round to four decimal places if it keeps going.)`, check: numCheck(dec, { loose: 0.00006 }), hint: 'A fraction bar means divide.', why: 'A fraction is a division waiting to happen.', show: `${m[1]} ÷ ${m[2]} ${show(dec, { dp: 4 }).startsWith('≈') ? '' : '= '}${show(dec, { dp: 4 })}`, after: '' },
+        { ask: 'Now write that decimal as a percent.', check: numCheck(pc, { loose: 0.006 }), hint: 'Multiply by 100: move the decimal point two places right.', why: 'Percent means per hundred.', show: `${show(pc, { dp: 2 })}%`, after: '' }
+      ], done: `So <b>${m[1]}/${m[2]} = ${esc(show(pc, { dp: 2, approx: false }))}%</b>.`, similar: () => `${ri(1, 7)}/8 as a percent` };
+    }
+    if ((m = t.match(/(-?\d*\.?\d+)\s*(?:%|percent)\s*(?:as|to|into|in)\s*(?:a\s*)?decimal/))) {
+      const p = fromStr(m[1]), d = div(p, Q(100));
+      return { title: `Write ${m[1]}% as a decimal`, sec: '3.1', intro: 'Percent means per hundred.', steps: [
+        { ask: `Divide by 100: move the decimal point two places left. What is ${m[1]}% as a decimal?`, check: numCheck(d), hint: `${m[1]} ÷ 100`, why: `${m[1]}% means ${m[1]} out of 100.`, show: `${m[1]}% = ${plain(d)}`, after: '' }
+      ], done: `So <b>${esc(m[1])}% = ${esc(plain(d))}</b>.`, similar: () => `${pickOne([7, 12.5, 45, 150, 0.5])}% as a decimal` };
+    }
+    if ((m = t.match(/(\d*\.?\d+)\s*(?:%|percent)\s*(?:as|to|into|in)\s*(?:a\s*)?fraction/))) {
+      const p = fromStr(m[1]), f = div(p, Q(100));
+      const lowest = (raw) => { const g = String(raw).replace(/\s/g, '').match(/^(-?\d+)\/(\d+)$/); if (!g) { const r = readNum(raw); if (!r) return 'format'; return near(r.v, f) ? (isInt(f) ? 'ok' : 'asfrac') : 'no'; } if (!near(+g[1] / +g[2], f)) return 'no'; return gcd(+g[1], +g[2]) === 1 ? 'ok' : 'notlow'; };
+      return { title: `Write ${m[1]}% as a fraction`, sec: '3.1', intro: 'Put the percent over 100, then reduce.', steps: [
+        { ask: `Write it over 100: ${m[1]}/100. Now reduce it to lowest terms. What fraction do you get?`, check: lowest, hint: 'Divide the top and bottom by their greatest common factor. If there is a decimal on top, first multiply top and bottom by 10.', why: 'Percent means per hundred, so p% = p/100.', show: show(f, { frac: true, noDec: true }), after: '' }
+      ], done: `So <b>${esc(m[1])}% = ${esc(show(f, { frac: true, noDec: true }))}</b>.`, similar: () => `${pickOne([20, 25, 35, 40, 75, 80])}% as a fraction` };
+    }
+    if ((m = t.match(/(?:write|convert|change|express|turn)?\s*(-?\d*\.\d+|-?\d+)\s*(?:as|to|into|in)\s*(?:a\s*)?percent/))) {
+      const d = fromStr(m[1].replace('-', '')), pc = mul(d, Q(100));
+      return { title: `Write ${m[1]} as a percent`, sec: '3.1', intro: 'Decimal → percent: multiply by 100.', steps: [
+        { ask: `Move the decimal point two places to the right. What is ${m[1]} as a percent?`, check: numCheck(pc), hint: `${m[1]} × 100`, why: 'Percent means per hundred, so multiply by 100.', show: `${plain(pc)}%`, after: '' }
+      ], done: `So <b>${esc(m[1])} = ${esc(plain(pc))}%</b>.`, similar: () => `${pickOne(['0.45', '0.07', '1.25', '0.375', '0.9'])} as a percent` };
+    }
+    return null;
+  }
+
+  // ---------- rounding ----------
+  const PLACES = { 'thousands': 3, 'thousand': 3, 'hundreds': 2, 'hundred': 2, 'tens': 1, 'ten': 1, 'ones': 0, 'one': 0, 'whole number': 0, 'whole': 0, 'unit': 0, 'tenth': -1, 'tenths': -1, 'hundredth': -2, 'hundredths': -2, 'thousandth': -3, 'thousandths': -3, 'ten-thousandth': -4 };
+  function rounding(t) {
+    const m = t.match(/round\s*(-?\d[\d,]*\.?\d*)\s*to\s*(?:the\s*)?(?:nearest\s*)?(ten-thousandth|thousandths?|hundredths?|tenths?|whole number|whole|ones?|tens?|hundreds?|thousands?|unit)/);
+    if (!m) return null;
+    const raw = m[1].replace(/,/g, ''), x = Math.abs(parseFloat(raw)), k = PLACES[m[2]];
+    const digitAt = (v, p) => Math.floor(rnd(v / Math.pow(10, p), 8)) % 10;
+    const d = digitAt(x, k), next = digitAt(x, k - 1), up = next >= 5;
+    const r = rnd(Math.round(x / Math.pow(10, k) + 1e-9) * Math.pow(10, k), Math.max(0, -k)) * (raw.startsWith('-') ? -1 : 1);
+    return { title: `Round ${raw} to the nearest ${m[2]}`, sec: 'plus-rounding', intro: 'Find the rounding place, then look one digit to the right.', steps: [
+      { ask: `Which digit is in the ${m[2]} place?`, check: numCheck(Q(d)), hint: k < 0 ? 'Count places to the right of the decimal point: tenths, hundredths, thousandths.' : 'Count places to the left of the decimal point: ones, tens, hundreds.', why: 'That is the digit that might change.', show: `${d}`, after: '' },
+      { ask: `Now look at the digit just to its right (${next}). Is it 5 or more? Type yes or no.`, check: wordCheck(up ? ['yes', 'yeah', 'yep', 'y'] : ['no', 'nope', 'n'], ['yes', 'yeah', 'yep', 'y', 'no', 'nope', 'n']), hint: '5, 6, 7, 8 and 9 round up. 0 to 4 round down.', why: 'The digit to the right decides whether you round up or keep the digit.', show: up ? 'Yes, so round up.' : 'No, so the digit stays.', after: up ? 'So the rounding digit goes up by 1.' : 'So the rounding digit stays the same.' },
+      { ask: 'What is the rounded number?', check: numCheck(fromStr(String(Math.abs(r))).ex ? (r < 0 ? neg(fromStr(String(Math.abs(r)))) : fromStr(String(r))) : F(r)), hint: 'Everything after the rounding place becomes zero, or is dropped if it is after the decimal point.', why: 'Rounding keeps the number close to the original but simpler.', show: sgn(r), after: '' }
+    ], done: `So <b>${esc(raw)} ≈ ${esc(sgn(r))}</b>.`, similar: () => `round ${ri(100, 9999)}.${ri(10, 999)} to the nearest ${pickOne(['tenth', 'hundredth', 'ten', 'whole number'])}` };
+  }
+
+  // ---------- precision and greatest possible error ----------
+  function precision(t) {
+    const m = t.match(/(greatest possible error|possible error|precision|gpe)\b.*?(\d*\.?\d+)\s*([a-z]*)/) || t.match(/(\d*\.?\d+)\s*([a-z]*)\s*.*?(greatest possible error|precision|gpe)/);
+    if (!m) return null;
+    const num = /\d/.test(m[2]) ? m[2] : m[1], unit = (/\d/.test(m[2]) ? m[3] : m[2]) || '';
+    const dec = (num.split('.')[1] || '').length, prec = dec ? Q(1, Math.pow(10, dec)) : Q(1), gpe = div(prec, Q(2));
+    return { title: `Precision and greatest possible error of ${num}${unit ? ' ' + unit : ''}`, sec: '4.5', intro: 'Precision is the place value of the last digit measured. The greatest possible error is half of that.', steps: [
+      { ask: `What is the precision of ${num}? (The place value of its last digit, like 1, 0.1 or 0.01.)`, check: numCheck(prec), hint: dec ? `The last digit is in the ${['', 'tenths', 'hundredths', 'thousandths', 'ten-thousandths'][dec] || 'small'} place.` : 'There is no decimal part, so the last digit is in the ones place.', why: 'The precision tells you the smallest unit the measuring tool showed.', show: `${plain(prec)}${unit ? ' ' + unit : ''}`, after: '' },
+      { ask: `The greatest possible error is half the precision. What is ${plain(prec)} ÷ 2?`, check: numCheck(gpe), hint: 'Half of 1 is 0.5, half of 0.1 is 0.05.', why: 'A reading is rounded to the nearest mark, so it can be off by at most half a mark.', show: `${plain(gpe)}${unit ? ' ' + unit : ''}`, after: '' }
+    ], done: `So the precision is <b>${esc(plain(prec))}${unit ? ' ' + esc(unit) : ''}</b> and the greatest possible error is <b>${esc(plain(gpe))}${unit ? ' ' + esc(unit) : ''}</b>: the true value is between ${esc(sgn(rnd(parseFloat(num) - val(gpe), 6)))} and ${esc(sgn(rnd(parseFloat(num) + val(gpe), 6)))}.`, similar: () => `greatest possible error of ${pickOne(['3.6', '12.45', '250', '0.075', '8.0'])} cm` };
+  }
+
+  // ---------- standard deviation (sample) ----------
+  function stddev(t) {
+    const m = t.match(/(standard deviation|std\.? dev|variance)/); if (!m) return null;
+    const list = (t.slice(m.index).match(/-?\d+(\.\d+)?/g) || []).map(Number); if (list.length < 2) return null;
+    const n = list.length, mean = list.reduce((a, b) => a + b, 0) / n, ss = list.reduce((a, x) => a + (x - mean) * (x - mean), 0), v = ss / (n - 1), sd = Math.sqrt(v);
+    const fm = (x) => sgn(rnd(x, 4));
+    return { title: `Standard deviation of ${list.join(', ')}`, sec: '6.3', intro: 'Standard deviation measures the typical distance from the mean. (This uses the sample formula, dividing by n − 1.)', steps: [
+      { ask: 'Find the mean first. What is it?', check: numCheck(F(mean), { loose: 0.006 }), hint: `Add the ${n} values and divide by ${n}.`, why: 'Deviations are measured from the mean.', show: `mean = ${fm(mean)}`, after: '' },
+      { ask: `Subtract the mean from each value, square each difference, and add them up. What is the sum of the squared differences?`, check: numCheck(F(ss), { loose: Math.max(0.05, ss * 0.002) }), hint: `Start with the first value: (${list[0]} ${M} ${fm(mean)})² = ${fm((list[0] - mean) ** 2)}.`, why: 'Squaring makes every distance positive so they don’t cancel out.', show: `sum of squares = ${fm(ss)}`, after: '' },
+      { ask: `Divide by n − 1 = ${n - 1}. What is ${fm(ss)} ÷ ${n - 1}? (This is the variance.)`, check: numCheck(F(v), { loose: Math.max(0.01, v * 0.002) }), hint: `There are ${n} values, so divide by ${n - 1}.`, why: 'Dividing by n − 1 corrects for using a sample.', show: `variance = ${fm(v)}`, after: '' },
+      { ask: `Take the square root. What is √${fm(v)}? Round to two decimals.`, check: numCheck(F(sd), { loose: 0.011 }), hint: 'Use the square root key.', why: 'The square root brings the units back to the units of the data.', show: `standard deviation ≈ ${sgn(rnd(sd, 2))}`, after: '' }
+    ], done: `So the standard deviation is about <b>${esc(sgn(rnd(sd, 2)))}</b>.`, similar: () => `standard deviation of ${Array.from({ length: 5 }, () => ri(2, 15)).join(', ')}` };
+  }
+
+  // ---------- geometry: area, perimeter, circle, volume, surface area ----------
+  function geometry(t) {
+    const nums = (t.match(/\d*\.?\d+/g) || []).map(Number), N = (i) => nums[i];
+    const P = (x) => fromStr(String(x)), fx = (x) => sgn(rnd(x, 4));
+    let m;
+    if (/circle/.test(t) && /(area|circumference)/.test(t) && nums.length) {
+      const isD = /diameter/.test(t), r = isD ? N(0) / 2 : N(0), area = /area/.test(t);
+      if (area) return { title: `Area of a circle with ${isD ? 'diameter' : 'radius'} ${N(0)}`, sec: '17.2', intro: 'A = πr²', steps: [
+        ...(isD ? [{ ask: `The radius is half the diameter. What is the radius?`, check: numCheck(P(r)), hint: `${N(0)} ÷ 2`, why: 'The formula uses the radius.', show: `r = ${fx(r)}`, after: '' }] : []),
+        { ask: `Square the radius. What is ${fx(r)}²?`, check: numCheck(P(r * r)), hint: `${fx(r)} × ${fx(r)}`, why: 'Area grows with the square of the radius.', show: `${fx(r)}² = ${fx(r * r)}`, after: '' },
+        { ask: `Multiply by π. What is ${fx(r * r)} × π? Round to two decimals.`, check: numCheck(F(Math.PI * r * r), { loose: 0.011 }), hint: 'Use π ≈ 3.14159.', why: 'π is the ratio that links a circle’s radius to its size.', show: `≈ ${sgn(rnd(Math.PI * r * r, 2))}`, after: '' }
+      ], done: `So the area is about <b>${esc(sgn(rnd(Math.PI * r * r, 2)))} square units</b>.`, similar: () => `area of a circle with radius ${ri(2, 12)}` };
+      return { title: `Circumference of a circle with ${isD ? 'diameter' : 'radius'} ${N(0)}`, sec: '17.2', intro: 'C = πd = 2πr', steps: [
+        ...(!isD ? [{ ask: 'The diameter is twice the radius. What is the diameter?', check: numCheck(P(r * 2)), hint: `2 × ${N(0)}`, why: 'C = π × diameter.', show: `d = ${fx(r * 2)}`, after: '' }] : []),
+        { ask: `Multiply the diameter by π. What is ${fx(r * 2)} × π? Round to two decimals.`, check: numCheck(F(Math.PI * r * 2), { loose: 0.011 }), hint: 'Use π ≈ 3.14159.', why: 'Every circle’s circumference is π times its diameter.', show: `≈ ${sgn(rnd(Math.PI * r * 2, 2))}`, after: '' }
+      ], done: `So the circumference is about <b>${esc(sgn(rnd(Math.PI * r * 2, 2)))} units</b>.`, similar: () => `circumference of a circle with diameter ${ri(2, 20)}` };
+    }
+    if (/triangle/.test(t) && /area/.test(t) && nums.length >= 2) {
+      const bm = t.match(/base\s*(?:of|=|is)?\s*(\d*\.?\d+)/), hm = t.match(/height\s*(?:of|=|is)?\s*(\d*\.?\d+)/);
+      const b = bm ? +bm[1] : N(0), h = hm ? +hm[1] : N(1);
+      return { title: `Area of a triangle with base ${b} and height ${h}`, sec: '17.2', intro: 'A = ½ × base × height', steps: [
+        { ask: `Multiply base × height. What is ${b} × ${h}?`, check: numCheck(P(b * h)), hint: 'That is the area of the rectangle around the triangle.', why: 'A triangle is half of a rectangle with the same base and height.', show: `${b} × ${h} = ${fx(b * h)}`, after: '' },
+        { ask: `Take half. What is ${fx(b * h)} ÷ 2?`, check: numCheck(P(b * h / 2)), hint: 'Divide by 2.', why: 'The triangle fills half of that rectangle.', show: `${fx(b * h / 2)}`, after: '' }
+      ], done: `So the area is <b>${esc(fx(b * h / 2))} square units</b>.`, similar: () => `area of a triangle with base ${ri(4, 20)} and height ${ri(3, 15)}` };
+    }
+    if (/(volume|surface area)/.test(t) && /cylinder/.test(t) && nums.length >= 2) {
+      const rm = t.match(/(radius|diameter)\s*(?:of|=|is)?\s*(\d*\.?\d+)/), hm = t.match(/height\s*(?:of|=|is)?\s*(\d*\.?\d+)/);
+      let r = rm ? +rm[2] : N(0); if (rm && rm[1] === 'diameter') r /= 2; const h = hm ? +hm[1] : N(1), V = Math.PI * r * r * h;
+      return { title: `Volume of a cylinder (r = ${fx(r)}, h = ${h})`, sec: '17.4', intro: 'V = πr²h: the area of the circular base times the height.', steps: [
+        { ask: `Square the radius. What is ${fx(r)}²?`, check: numCheck(P(r * r)), hint: `${fx(r)} × ${fx(r)}`, why: 'The base is a circle with area πr².', show: `${fx(r * r)}`, after: '' },
+        { ask: `Multiply by the height. What is ${fx(r * r)} × ${h}?`, check: numCheck(P(r * r * h)), hint: 'Stack the base up through the height.', why: 'Volume = base area × height.', show: `${fx(r * r * h)}`, after: '' },
+        { ask: `Multiply by π. What is ${fx(r * r * h)} × π? Round to two decimals.`, check: numCheck(F(V), { loose: 0.011 }), hint: 'π ≈ 3.14159', why: 'The base is a circle, so π appears.', show: `≈ ${sgn(rnd(V, 2))}`, after: '' }
+      ], done: `So the volume is about <b>${esc(sgn(rnd(V, 2)))} cubic units</b>.`, similar: () => `volume of a cylinder with radius ${ri(2, 8)} and height ${ri(3, 15)}` };
+    }
+    if (/(volume|surface area)/.test(t) && (/(box|rectangular|prism|cube|tank|container)/.test(t) || nums.length >= 3)) {
+      const cube = /cube/.test(t) && nums.length === 1, [l, w, h] = cube ? [N(0), N(0), N(0)] : [N(0), N(1), N(2)];
+      if (l == null || w == null || h == null) return null;
+      if (/surface area/.test(t)) {
+        const a = l * w, b = l * h, c = w * h, sa = 2 * (a + b + c);
+        return { title: `Surface area of a ${l} × ${w} × ${h} box`, sec: '17.4', intro: 'A box has 3 pairs of matching faces. SA = 2(lw + lh + wh).', steps: [
+          { ask: `Area of the top: what is ${l} × ${w}?`, check: numCheck(P(a)), hint: 'Length × width.', why: 'Top and bottom match.', show: `${fx(a)}`, after: '' },
+          { ask: `Area of the front: what is ${l} × ${h}?`, check: numCheck(P(b)), hint: 'Length × height.', why: 'Front and back match.', show: `${fx(b)}`, after: '' },
+          { ask: `Area of a side: what is ${w} × ${h}?`, check: numCheck(P(c)), hint: 'Width × height.', why: 'Left and right sides match.', show: `${fx(c)}`, after: '' },
+          { ask: `Add the three and double it. What is 2 × (${fx(a)} + ${fx(b)} + ${fx(c)})?`, check: numCheck(P(sa)), hint: 'Each face has a matching partner.', why: 'There are two of each face.', show: `${fx(sa)}`, after: '' }
+        ], done: `So the surface area is <b>${esc(fx(sa))} square units</b>.`, similar: () => `surface area of a box ${ri(2, 10)} by ${ri(2, 10)} by ${ri(2, 10)}` };
+      }
+      const lw = l * w, V = lw * h;
+      return { title: `Volume of a ${l} × ${w} × ${h} box`, sec: '17.4', intro: 'V = length × width × height.', steps: [
+        { ask: `Area of the base: what is ${l} × ${w}?`, check: numCheck(P(lw)), hint: 'Length × width.', why: 'That many unit cubes cover the bottom layer.', show: `${fx(lw)}`, after: '' },
+        { ask: `Stack ${h} layers. What is ${fx(lw)} × ${h}?`, check: numCheck(P(V)), hint: 'Multiply by the height.', why: 'Each layer has the same number of cubes.', show: `${fx(V)}`, after: '' }
+      ], done: `So the volume is <b>${esc(fx(V))} cubic units</b>.`, similar: () => `volume of a box ${ri(2, 12)} by ${ri(2, 12)} by ${ri(2, 12)}` };
+    }
+    if (/(area|perimeter)/.test(t) && /(rectangle|square|room|floor|yard|garden|field|by)/.test(t) && nums.length >= 1) {
+      const sq = /square/.test(t) && nums.length === 1, l = N(0), w = sq ? N(0) : N(1); if (w == null) return null;
+      if (/perimeter/.test(t)) return { title: `Perimeter of a ${l} by ${w} ${sq ? 'square' : 'rectangle'}`, sec: '17.2', intro: 'Perimeter is the distance around: P = 2l + 2w.', steps: [
+        { ask: `Add one length and one width. What is ${l} + ${w}?`, check: numCheck(P(l + w)), hint: 'Go halfway around.', why: 'Opposite sides match, so half the trip is one length plus one width.', show: `${fx(l + w)}`, after: '' },
+        { ask: `Double it. What is 2 × ${fx(l + w)}?`, check: numCheck(P(2 * (l + w))), hint: 'The other half of the trip is the same.', why: 'Two lengths and two widths.', show: `${fx(2 * (l + w))}`, after: '' }
+      ], done: `So the perimeter is <b>${esc(fx(2 * (l + w)))} units</b>.`, similar: () => `perimeter of a rectangle ${ri(3, 20)} by ${ri(2, 15)}` };
+      return { title: `Area of a ${l} by ${w} ${sq ? 'square' : 'rectangle'}`, sec: '17.2', intro: 'A = length × width', steps: [
+        { ask: `Multiply. What is ${l} × ${w}?`, check: numCheck(P(l * w)), hint: 'Rows of squares times squares in each row.', why: 'Area counts the unit squares that cover the shape.', show: `${fx(l * w)}`, after: '' }
+      ], done: `So the area is <b>${esc(fx(l * w))} square units</b>.`, similar: () => `area of a rectangle ${ri(3, 20)} by ${ri(2, 15)}` };
+    }
+    void m; return null;
+  }
+
+  // ---------- angles ----------
+  function angles(t) {
+    let m;
+    if ((m = t.match(/(complement|supplement)\s*(?:of|for)?\s*(?:an?\s*)?(?:angle\s*(?:of)?\s*)?(\d*\.?\d+)/))) {
+      const tot = m[1] === 'complement' ? 90 : 180, a = +m[2], r = tot - a;
+      if (r <= 0) return null;
+      return { title: `The ${m[1]} of ${a}°`, sec: '18.1', intro: `${m[1] === 'complement' ? 'Complementary angles add to 90°' : 'Supplementary angles add to 180°'}.`, steps: [
+        { ask: `What is ${tot} ${M} ${a}?`, check: numCheck(fromStr(String(rnd(r, 6)))), hint: `Subtract from ${tot}.`, why: `The two angles together make ${tot === 90 ? 'a right angle' : 'a straight line'}.`, show: `${sgn(rnd(r, 6))}°`, after: '' }
+      ], done: `So the ${m[1]} is <b>${esc(sgn(rnd(r, 6)))}°</b>.`, similar: () => `${pickOne(['complement', 'supplement'])} of ${ri(10, 80)} degrees` };
+    }
+    if (/triangle/.test(t) && /(angle|°|degree)/.test(t) && /(third|missing|other|remaining|find|unknown)/.test(t)) {
+      const nums = (t.match(/\d*\.?\d+/g) || []).map(Number).filter((x) => x > 0 && x < 180);
+      if (nums.length !== 2 || nums[0] + nums[1] >= 180) return null;
+      const s = nums[0] + nums[1], r = 180 - s;
+      return { title: `Third angle of a triangle with angles ${nums[0]}° and ${nums[1]}°`, sec: '18.1', intro: 'The angles of any triangle add to 180°.', steps: [
+        { ask: `Add the two angles you know. What is ${nums[0]} + ${nums[1]}?`, check: numCheck(fromStr(String(s))), hint: 'Just add.', why: 'You need what is left over from 180°.', show: `${sgn(s)}°`, after: '' },
+        { ask: `What is 180 ${M} ${sgn(s)}?`, check: numCheck(fromStr(String(r))), hint: 'Subtract from 180.', why: 'All three angles together make 180°.', show: `${sgn(r)}°`, after: '' }
+      ], done: `So the third angle is <b>${esc(sgn(r))}°</b>.`, similar: () => { const a = ri(20, 80), b = ri(20, 80); return `triangle with angles ${a} and ${b} degrees, find the third angle`; } };
+    }
+    return null;
+  }
+
+  // ---------- right-triangle trigonometry ----------
+  const FN = { sin: ['opposite', 'hypotenuse'], cos: ['adjacent', 'hypotenuse'], tan: ['opposite', 'adjacent'] };
+  function rightTrig(t) {
+    const side = (name) => { const m = t.match(new RegExp(`${name}(?:\\s*side)?\\s*(?:is|=|of|:|measures)?\\s*(\\d*\\.?\\d+)`)); return m ? +m[1] : null; };
+    const known = { opposite: side('opposite'), adjacent: side('adjacent'), hypotenuse: side('hypotenuse') };
+    const am = t.match(/angle\s*(?:[a-z]\s*)?(?:is|=|of|:|measures)?\s*(\d*\.?\d+)/) || t.match(/(\d*\.?\d+)\s*(?:°|degrees?)/);
+    const want = (t.match(/(?:find|what is|solve for|length of)\s*(?:the\s*)?(opposite|adjacent|hypotenuse|angle)/) || [])[1];
+    const ks = Object.keys(known).filter((k) => known[k] != null);
+    if (am && want && want !== 'angle' && ks.length === 1 && ks[0] !== want) {
+      const A = +am[1], k = ks[0], fn = Object.keys(FN).find((f) => FN[f].includes(k) && FN[f].includes(want));
+      const ratio = Math[fn]((A * Math.PI) / 180), num = FN[fn][0] === want, ans = num ? known[k] * ratio : known[k] / ratio;
+      return { title: `Find the ${want} (angle ${A}°, ${k} ${known[k]})`, sec: '19.2', intro: 'Pick the ratio that uses the side you know and the side you want: SOH-CAH-TOA.', steps: [
+        { ask: `Which ratio connects the ${k} and the ${want}? Type sin, cos or tan.`, check: wordCheck([fn], ['sin', 'cos', 'tan', 'sine', 'cosine', 'tangent'].map((x) => x.slice(0, 3)).concat(['sine', 'cosine', 'tangent']).filter((x, i, a) => a.indexOf(x) === i).map((x) => x)), hint: 'SOH: sin = opposite/hypotenuse. CAH: cos = adjacent/hypotenuse. TOA: tan = opposite/adjacent.', why: 'Each ratio links exactly two sides to the angle.', show: `${fn} ${A}° = ${FN[fn][0]}/${FN[fn][1]}`, after: `${fn} ${A}° = ${FN[fn][0]}/${FN[fn][1]}.` },
+        { ask: `What is ${fn} ${A}°? Use degree mode and round to four decimals.`, check: numCheck(F(ratio), { loose: 0.0006 }), hint: 'Make sure your calculator says DEG, not RAD.', why: 'This number is the ratio of the two sides for this angle.', show: `${fn} ${A}° ≈ ${sgn(rnd(ratio, 4))}`, after: '' },
+        { ask: num ? `The ${want} is on top, so multiply: what is ${known[k]} × ${sgn(rnd(ratio, 4))}? Round to two decimals.` : `The ${want} is on the bottom, so divide: what is ${known[k]} ÷ ${sgn(rnd(ratio, 4))}? Round to two decimals.`, check: numCheck(F(ans), { loose: Math.max(0.011, ans * 0.002) }), hint: num ? `${want} = ${k} × ${fn} ${A}°` : `${want} = ${k} ÷ ${fn} ${A}°`, why: 'Solve the ratio equation for the side you want.', show: `≈ ${sgn(rnd(ans, 2))}`, after: '' }
+      ].map((st, i) => (i === 0 ? Object.assign(st, { check: wordCheck([fn, { sin: 'sine', cos: 'cosine', tan: 'tangent' }[fn]], ['sin', 'cos', 'tan', 'sine', 'cosine', 'tangent']) }) : st)), done: `So the ${want} is about <b>${esc(sgn(rnd(ans, 2)))}</b>.`, similar: () => { const W = pickOne([['opposite', 'hypotenuse'], ['adjacent', 'hypotenuse'], ['opposite', 'adjacent'], ['hypotenuse', 'adjacent']]); return `angle ${ri(15, 75)} degrees, ${W[1]} ${ri(5, 30)}, find the ${W[0]}`; } };
+    }
+    if (want === 'angle' && ks.length === 2) {
+      const fn = Object.keys(FN).find((f) => FN[f].every((x) => ks.includes(x))); if (!fn) return null;
+      const r = known[FN[fn][0]] / known[FN[fn][1]]; if (r <= 0 || (fn !== 'tan' && r >= 1)) return null;
+      const A = (Math['a' + fn](r) * 180) / Math.PI;
+      return { title: `Find the angle (${ks.map((k) => k + ' ' + known[k]).join(', ')})`, sec: '19.2', intro: 'Use the ratio of the two known sides, then the inverse trig key.', steps: [
+        { ask: `Which ratio uses the ${ks.join(' and the ')}? Type sin, cos or tan.`, check: wordCheck([fn, { sin: 'sine', cos: 'cosine', tan: 'tangent' }[fn]], ['sin', 'cos', 'tan', 'sine', 'cosine', 'tangent']), hint: 'SOH-CAH-TOA.', why: 'You know two sides, so pick the ratio made of exactly those two.', show: `${fn} = ${FN[fn][0]}/${FN[fn][1]}`, after: '' },
+        { ask: `What is ${known[FN[fn][0]]} ÷ ${known[FN[fn][1]]}? Round to four decimals.`, check: numCheck(F(r), { loose: 0.0006 }), hint: `${FN[fn][0]} ÷ ${FN[fn][1]}`, why: 'This is the value of the ratio for the angle.', show: `≈ ${sgn(rnd(r, 4))}`, after: '' },
+        { ask: `Use the inverse key, ${fn}⁻¹, in degree mode. What is the angle? Round to one decimal.`, check: numCheck(F(A), { loose: 0.06 }), hint: `On most calculators: 2nd, then ${fn}.`, why: 'The inverse function goes from a ratio back to an angle.', show: `≈ ${sgn(rnd(A, 1))}°`, after: '' }
+      ], done: `So the angle is about <b>${esc(sgn(rnd(A, 1)))}°</b>.`, similar: () => `opposite ${ri(3, 12)} and adjacent ${ri(3, 12)}, find the angle` };
+    }
+    return null;
+  }
+
+  // ---------- systems of two linear equations ----------
+  function linN(n) {
+    switch (n.t) {
+      case 'num': return { k: {}, c: n.v };
+      case 'var': return { k: { [n.name]: Q(1) }, c: Q(0) };
+      case 'par': return linN(n.x);
+      case 'neg': { const x = linN(n.x); return { k: Object.fromEntries(Object.entries(x.k).map(([a, b]) => [a, neg(b)])), c: neg(x.c) }; }
+      case 'fn': { const x = linN(n.x); if (Object.keys(x.k).length) throw new Error('nl'); return { k: {}, c: evalFn(n.f, x.c) }; }
+      case 'op': {
+        const L = linN(n.l), R = linN(n.r), keys = [...new Set([...Object.keys(L.k), ...Object.keys(R.k)])], g = (o, k) => o.k[k] || Q(0);
+        if (n.op === '+' || n.op === '-') { const f = n.op === '+' ? add : sub; return { k: Object.fromEntries(keys.map((k) => [k, f(g(L, k), g(R, k))])), c: f(L.c, R.c) }; }
+        const lv = Object.keys(L.k).some((k) => !isZero(L.k[k])), rv = Object.keys(R.k).some((k) => !isZero(R.k[k]));
+        if (n.op === '*') { if (lv && rv) throw new Error('nl'); const [V, S] = lv ? [L, R.c] : [R, L.c]; return { k: Object.fromEntries(Object.entries(V.k).map(([a, b]) => [a, mul(b, S)])), c: mul(V.c, S) }; }
+        if (n.op === '/') { if (rv) throw new Error('nl'); return { k: Object.fromEntries(Object.entries(L.k).map(([a, b]) => [a, div(b, R.c)])), c: div(L.c, R.c) }; }
+        if (n.op === '^') { if (lv || rv) throw new Error('nl'); return { k: {}, c: pow(L.c, R.c) }; }
+      }
+    }
+    throw new Error('bad');
+  }
+  function system(t) {
+    const parts = t.replace(/[−–]/g, '-').split(/\s*(?:\band\b|;|\n|,(?=[^,]*=))\s*/).map((x) => x.replace(/^(solve|find|the system|system|equations?)[:\s]*/g, '').trim()).filter((x) => /=/.test(x));
+    if (parts.length !== 2) return null;
+    const eqs = [];
+    for (const pz of parts) {
+      const tk = lex(pz); if (!tk) return null; const i = tk.findIndex((x) => x.k === 'rel'); if (i < 0 || tk[i].v !== '=') return null;
+      const L = linN(parse(tk.slice(0, i))), R = linN(parse(tk.slice(i + 1)));
+      const keys = [...new Set([...Object.keys(L.k), ...Object.keys(R.k)])], co = {};
+      keys.forEach((k) => (co[k] = sub(L.k[k] || Q(0), R.k[k] || Q(0))));
+      eqs.push({ co, c: sub(R.c, L.c), raw: pz, ySolved: /^\s*[a-z]\s*=/.test(pz) && keys.length === 2 });
+    }
+    const vars = [...new Set(eqs.flatMap((e) => Object.keys(e.co).filter((k) => !isZero(e.co[k]))))].sort();
+    if (vars.length !== 2) return null;
+    const [X, Y] = vars.includes('x') && vars.includes('y') ? ['x', 'y'] : vars;
+    const a = (e, v) => e.co[v] || Q(0);
+    const [e1, e2] = eqs, det = sub(mul(a(e1, X), a(e2, Y)), mul(a(e1, Y), a(e2, X)));
+    const std = (e) => `${linStr({ a: a(e, X), b: Q(0) }, X)} ${val(a(e, Y)) < 0 ? M : '+'} ${coef(val(a(e, Y)) < 0 ? neg(a(e, Y)) : a(e, Y), Y)} = ${plain(e.c)}`.replace(/^0 \+ /, '');
+    if (isZero(det)) return { title: 'Solve the system', sec: '10.1', intro: '', steps: [], done: 'These lines are parallel or the same line, so there is no single solution.', noSteps: true };
+    const xs = div(sub(mul(e1.c, a(e2, Y)), mul(a(e1, Y), e2.c)), det), ys = div(sub(mul(a(e1, X), e2.c), mul(e1.c, a(e2, X))), det);
+    const title = `Let’s solve the system ${esc(e1.raw)} and ${esc(e2.raw)}`;
+    const done = `So the solution is <b>(${esc(show(xs))}, ${esc(show(ys))})</b>. It works in both equations, so it is the point where the two lines cross.`;
+    const sim = () => { const x = ri(-5, 6), y = ri(-5, 6), p = nz(-4, 4), q = nz(-4, 4), r = nz(-4, 4), s2 = nz(-4, 4); if (p * s2 - q * r === 0) return `x + y = ${x + y} and x - y = ${x - y}`; const fmtEq = (A, B, C) => `${A}x ${B < 0 ? '- ' + -B : '+ ' + B}y = ${C}`; return `${fmtEq(p, q, p * x + q * y)} and ${fmtEq(r, s2, r * x + s2 * y)}`; };
+    // substitution when one equation is already solved for a variable
+    const solved = eqs.findIndex((e) => e.ySolved);
+    if (solved >= 0) {
+      const S = eqs[solved], O = eqs[1 - solved], V = S.raw.trim()[0], W = V === X ? Y : X;
+      // V = m W + b
+      const m = div(neg(a(S, W)), a(S, V)), b = div(S.c, a(S, V));
+      const cW = add(a(O, W), mul(a(O, V), m)), cC = mul(a(O, V), b), rhs = sub(O.c, cC), w = div(rhs, cW), vv = add(mul(m, w), b);
+      if (isZero(cW)) return null;
+      return { title, sec: '10.3', intro: `${V} is already by itself in one equation, so substitution is quickest. Replace ${V} in the other equation with ${linStr({ a: m, b }, W)}.`, steps: [
+        { ask: `Substitute and combine like terms in ${esc(std(O))}. After combining, what number is in front of ${W}?`, check: numCheck(cW), hint: `${plain(a(O, W))} + ${plain(a(O, V))} × ${plain(m)}`, why: `Both equations describe the same ${V}, so you can swap one for the other. Now there is only one variable.`, show: `${plain(cW)}`, after: '' },
+        { ask: `What is the constant on the left after substituting? (It is ${plain(a(O, V))} × ${plain(b)}.)`, check: numCheck(cC), hint: 'Multiply the coefficient by the constant you substituted.', why: 'Distributing gives the constant term.', show: `${plain(cC)}`, after: `Now: <b>${esc(linStr({ a: cW, b: cC }, W))} = ${esc(plain(O.c))}</b>.` },
+        { ask: `Solve for ${W}. What is ${W}?`, check: numCheck(w), hint: `Subtract ${plain(cC)} from both sides, then divide by ${plain(cW)}.`, why: 'This is now a one-variable equation like in 7.2.', show: `${W} = ${show(w)}`, after: '' },
+        { ask: `Plug ${W} = ${plain(w)} into ${esc(S.raw)}. What is ${V}?`, check: numCheck(vv), hint: `${plain(m)} × ${plain(w)} + ${plain(b)}`, why: 'Either equation gives the other variable once you know one.', show: `${V} = ${show(vv)}`, after: '' }
+      ], done, similar: sim };
+    }
+    // elimination: make the Y coefficients opposites
+    const l = (x) => (x.ex ? Math.abs(x.n) : Math.abs(x)), ay = a(e1, Y), by = a(e2, Y);
+    const g = gcd(l(ay), l(by)), m1 = Q(Math.sign(val(ay)) * l(by) / g), m2 = Q(-Math.sign(val(by)) * l(ay) / g);
+    const nx = add(mul(m1, a(e1, X)), mul(m2, a(e2, X))), nc = add(mul(m1, e1.c), mul(m2, e2.c));
+    const need = !(isOne(m1) && isOne(m2));
+    const steps = [];
+    if (need) steps.push({ say: `Line them up: <b>${esc(std(e1))}</b> and <b>${esc(std(e2))}</b>.`, ask: `To eliminate ${Y}, make its coefficients opposites. Multiply the first equation by ${plain(m1)} and the second by ${plain(m2)}. What is the new ${Y}-coefficient in the first equation?`, check: numCheck(mul(m1, ay)), hint: `${plain(m1)} × ${plain(ay)}`, why: 'Opposite coefficients add to zero, so that variable disappears.', show: `${plain(mul(m1, ay))}`, after: `The second becomes ${plain(mul(m2, by))}${Y}. They are opposites.` });
+    steps.push({ say: need ? '' : `Line them up: <b>${esc(std(e1))}</b> and <b>${esc(std(e2))}</b>. The ${Y}-terms are already opposites.`, ask: `Add the equations. What number is in front of ${X} after adding?`, check: numCheck(nx), hint: `${plain(mul(m1, a(e1, X)))} + ${plain(mul(m2, a(e2, X)))}`, why: `Adding equal things to equal things keeps it true, and ${Y} cancels.`, show: `${plain(nx)}`, after: '' });
+    steps.push({ ask: 'What is the right side after adding?', check: numCheck(nc), hint: `${plain(mul(m1, e1.c))} + ${plain(mul(m2, e2.c))}`, why: 'Add the right sides too.', show: `${plain(nc)}`, after: `Now: <b>${esc(coef(nx, X))} = ${esc(plain(nc))}</b>.` });
+    steps.push({ ask: `What is ${X}?`, check: numCheck(xs), hint: `${plain(nc)} ÷ ${plain(nx)}`, why: 'Divide to get the variable alone.', show: `${X} = ${show(xs)}`, after: '' });
+    steps.push({ ask: `Plug ${X} = ${plain(xs)} into ${esc(std(e1))}. What is ${Y}?`, check: numCheck(ys), hint: `Replace ${X}, then solve for ${Y}.`, why: 'Once you know one variable, either equation gives the other.', show: `${Y} = ${show(ys)}`, after: '' });
+    return { title, sec: '10.2', intro: 'We’ll use elimination: add the equations so one variable cancels.', steps, done, similar: sim };
+  }
+
+  // ---------- one example problem per section, for “walk me through one” ----------
+  const SAMPLE = {
+    '1.1': () => `${ri(10, 99)}.${ri(1, 9)} + ${ri(1, 9)}.${ri(10, 99)} × ${ri(2, 9)}`,
+    '1.2': () => `${ri(2, 5)}^${ri(2, 4)} + √${pickOne([16, 25, 36, 49, 64, 81])}`,
+    '1.3': () => `${ri(2, 9)} + ${ri(2, 6)} × (${ri(6, 12)} − ${ri(1, 5)})^2`,
+    '5': () => `${M}${ri(2, 9)} + ${ri(2, 6)} × (${M}${ri(2, 5)})`,
+    '7.1': () => { const a = ri(2, 6), b = ri(1, 9), x = ri(2, 6); return `${a} × ${x} − ${b} + ${x}^2`; },
+    '7.2': () => { const a = nz(2, 9), x = ri(-6, 10), b = ri(1, 20); return `${a}x + ${b} = ${a * x + b}`; },
+    '7.3': () => { const d = pickOne([2, 3, 4, 5]), x = d * ri(1, 6), b = ri(1, 9); return `x/${d} + ${b} = ${x / d + b}`; },
+    '7.5': () => `2x - ${ri(1, 9)} < ${ri(5, 20)}`,
+    '7.6': () => `-${ri(2, 5)}x + ${ri(1, 9)} >= ${ri(-10, 15)}`,
+    '10.1': () => { const x = ri(-3, 4), m1 = nz(-3, 3), b1 = ri(-4, 4), m2 = nz(-3, 3) || 1; return `y = ${m1}x ${b1 < 0 ? '- ' + -b1 : '+ ' + b1} and y = ${m2 === m1 ? m2 + 1 : m2}x ${(m1 * x + b1 - (m2 === m1 ? m2 + 1 : m2) * x) < 0 ? '- ' + -(m1 * x + b1 - (m2 === m1 ? m2 + 1 : m2) * x) : '+ ' + (m1 * x + b1 - (m2 === m1 ? m2 + 1 : m2) * x)}`; },
+    '10.2': () => { const x = ri(-4, 6), y = ri(-4, 6); return `2x + 3y = ${2 * x + 3 * y} and 5x - 3y = ${5 * x - 3 * y}`; },
+    '10.3': () => { const x = ri(-4, 6), m = nz(-3, 3), b = ri(-5, 5), y = m * x + b; return `y = ${m}x ${b < 0 ? '- ' + -b : '+ ' + b} and 3x + y = ${3 * x + y}`; },
+    '10.4': () => { const a = ri(2, 8) * 5, b = ri(2, 8) * 5; return `x + y = ${a + b} and 0.2x + 0.5y = ${rnd(0.2 * a + 0.5 * b, 2)}`; },
+    '8.2': () => { const a = ri(2, 9), b = ri(a + 1, 15), k = ri(2, 6); return `${a}/${b} = x/${b * k}`; },
+    '3.1': () => pickOne([`0.${ri(10, 99)} as a percent`, `${ri(1, 7)}/8 as a percent`, `${pickOne([12.5, 45, 7, 150])}% as a decimal`, `${pickOne([20, 25, 40, 75])}% as a fraction`]),
+    '3.2': () => pickOne([`${pickOne([15, 20, 25, 40])}% of ${ri(4, 30) * 10}`, `${ri(2, 9) * 5} is what percent of ${ri(10, 20) * 10}`, `percent increase from ${ri(40, 80)} to ${ri(81, 120)}`]),
+    '17.2': () => pickOne([`area of a rectangle ${ri(3, 20)} by ${ri(2, 15)}`, `perimeter of a rectangle ${ri(3, 20)} by ${ri(2, 15)}`, `area of a triangle with base ${ri(4, 20)} and height ${ri(3, 15)}`, `area of a circle with radius ${ri(2, 10)}`]),
+    '17.4': () => pickOne([`volume of a box ${ri(2, 12)} by ${ri(2, 12)} by ${ri(2, 12)}`, `surface area of a box ${ri(2, 10)} by ${ri(2, 10)} by ${ri(2, 10)}`, `volume of a cylinder with radius ${ri(2, 8)} and height ${ri(3, 15)}`]),
+    '18.1': () => pickOne([`triangle with angles ${ri(20, 80)} and ${ri(20, 80)} degrees, find the third angle`, `complement of ${ri(10, 80)} degrees`, `supplement of ${ri(20, 160)} degrees`]),
+    '18.2': () => { const [x, y] = pickOne([[3, 4], [5, 12], [6, 8], [8, 15], [9, 12]]); return `right triangle with legs ${x} and ${y}, find the hypotenuse`; },
+    '19.1': () => pickOne([`convert ${pickOne([30, 45, 60, 120, 135, 270])} degrees to radians`, `convert ${pickOne(['π/6', 'π/4', '2π/3'])} radians to degrees`]),
+    '19.2': () => pickOne([`angle ${ri(20, 70)} degrees, hypotenuse ${ri(8, 30)}, find the opposite`, `angle ${ri(20, 70)} degrees, adjacent ${ri(5, 25)}, find the opposite`, `opposite ${ri(3, 12)} and adjacent ${ri(3, 12)}, find the angle`]),
+    '4.1': () => `convert ${ri(2, 15)} ${pickOne(['ft to in', 'yd to ft', 'lb to oz', 'gal to qt'])}`,
+    '4.2': () => `convert ${ri(2, 90)}.${ri(1, 9)} ${pickOne(['km to m', 'cm to mm', 'g to mg', 'mL to L', 'm to cm'])}`,
+    '4.4': () => pickOne([`convert ${ri(2, 30)} in to cm`, `convert ${ri(2, 20)} kg to lb`, `convert ${ri(32, 100)} F to C`, `convert ${ri(5, 50)} mi to km`]),
+    '4.5': () => `greatest possible error of ${pickOne(['3.6', '12.45', '250', '0.075', '8.0'])} cm`,
+    '6.1': () => `${ri(5, 40)} is what percent of ${ri(50, 200)}`,
+    '6.2': () => `${pickOne(['mean', 'median', 'mode'])} of ${Array.from({ length: ri(5, 7) }, () => ri(1, 20)).join(', ')}`,
+    '6.3': () => pickOne([`range of ${Array.from({ length: 6 }, () => ri(1, 30)).join(', ')}`, `standard deviation of ${Array.from({ length: 5 }, () => ri(2, 15)).join(', ')}`]),
+    'plus-fractions': () => `${ri(1, 4)}/${ri(5, 9)} ${pickOne(['+', '-', '×', '÷'])} ${ri(1, 4)}/${ri(5, 9)}`,
+    'plus-rounding': () => `round ${ri(100, 9999)}.${ri(100, 999)} to the nearest ${pickOne(['tenth', 'hundredth', 'ten', 'hundred', 'whole number'])}`,
+    'plus-integers': () => `${M}${ri(2, 12)} ${pickOne(['+', M, '×'])} (${M}${ri(2, 9)})`,
+    'plus-order': () => `${ri(2, 9)} + ${ri(2, 9)} × ${ri(2, 9)} ${M} ${ri(1, 9)}`,
+    'plus-percent': () => pickOne([`0.${ri(10, 99)} as a percent`, `${pickOne([5, 30, 62.5])}% as a decimal`])
+  };
+  function sample(id) { const g = SAMPLE[id]; if (!g) return null; for (let i = 0; i < 12; i++) { const txt = g(); const p = detect(txt); if (p && !p.fail && p.steps && p.steps.length) return { text: txt, plan: p }; } return null; }
+
   // ================= entry point =================
   function clean(raw) {
     let s = ' ' + String(raw).toLowerCase().replace(/[“”"]/g, '"').replace(/[’]/g, "'") + ' ';
@@ -539,7 +841,8 @@
   function detect(raw) {
     const t0 = String(raw).toLowerCase().replace(/[−–]/g, '-').replace(/\s+/g, ' ');
     const s = clean(raw);
-    for (const fn of [conversion, percent, pythag, stats]) { try { const p = fn(t0) || fn(s); if (p) return p; } catch (e) { /* try next */ } }
+    if (/=/.test(s) && /\b(and|;)\b|;|\n/.test(s) || (s.match(/=/g) || []).length === 2) { try { const p = system(s); if (p) return p; } catch (e) { /* fall through */ } }
+    for (const fn of [conversion, percentConvert, percent, rounding, precision, stddev, stats, geometry, angles, rightTrig, pythag]) { try { const p = fn(t0) || fn(s); if (p) return p; } catch (e) { /* try next */ } }
     try { const p = fractionOp(s); if (p) return p; } catch (e) { /* next */ }
     try { const p = proportion(s); if (p) return p; } catch (e) { /* next */ }
     // equation / inequality / arithmetic
@@ -561,5 +864,5 @@
     return p || null;
   }
 
-  window.COACH = { detect, readNum, clean, _t: { lex, parse, lin, Q, show } };
+  window.COACH = { detect, readNum, clean, sample, SAMPLE_IDS: Object.keys(SAMPLE), _t: { lex, parse, lin, Q, show, val } };
 })();

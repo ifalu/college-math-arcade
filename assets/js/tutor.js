@@ -70,6 +70,7 @@
   let ctx = null;     // section currently being discussed
   let offer = null;   // what a reply of "yes" should do
   let lastPlan = null;
+  let paused = null;  // a problem set aside while the student asks about something else
   const PH = 'Ask a question or type a problem, like 3x + 15 = 45';
   const setPh = (t) => { const q = document.getElementById('q'); if (q) q.placeholder = t || PH; };
   const praise = () => pick(['Yes.', 'Right.', 'Exactly.', 'Good.', 'Nice work.', 'That’s it.']);
@@ -81,6 +82,7 @@
     return !!(COACH.readNum(s) || /^\s*[<>≤≥]=?\s*$/.test(s) || /^-?[\d.]+(\s*,\s*-?[\d.]+)+$/.test(s.replace(/[−–]/g, '-')) || /^(yes|no|none)$/i.test(s) || /^[\d\s\/]+$/.test(s) || CM.parseNumber(s) === CM.parseNumber(s));
   }
   function bot(html, chips) {
+    if (paused && !coach) chips = [...(chips || []), { label: 'Back to my problem', run: () => { user('Back to my problem'); resume(); } }];
     const el = document.createElement('div'); el.className = 'msg-b'; el.innerHTML = html + (chips && chips.length ? `<div class="chips">${chips.map((c, i) => `<button type="button" data-i="${i}">${esc(c.label)}</button>`).join('')}</div>` : '');
     if (chips) el.querySelectorAll('[data-i]').forEach((b) => (b.onclick = () => chips[+b.dataset.i].run()));
     log().appendChild(el); el.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -89,6 +91,7 @@
   const secName = (s) => (s.plus ? s.title : s.id === '5' ? 'Chapter 5: Signed numbers' : `Section ${s.id}: ${s.title}`);
   function chipsFor(s) {
     const c = [
+      ...(COACH.sample(s.reuse || s.id) ? [{ label: 'Walk me through a problem', run: () => { user('Walk me through a problem'); walk(s); } }] : []),
       { label: 'Show another example', run: () => example(s) },
       { label: 'Give me a quick check', run: () => quick(s) },
       { label: 'Common mistakes', run: () => mistakes(s) },
@@ -138,7 +141,19 @@
     bot(`${lead || ''}${st.say ? `<p>${st.say}</p>` : ''}<p class="ask"><b>Step ${coach.i + 1}${P.steps.length > 1 ? ' of ' + P.steps.length : ''}.</b> ${st.ask}</p>`, coachChips());
     setPh('Type your answer, or ask for a hint');
   }
+  function walk(s) {
+    const smp = COACH.sample(s.reuse || s.id);
+    if (!smp) return bot(`<p>I don’t have a step-by-step problem for ${esc(secName(s))} yet. Here is the idea instead:</p>`, chipsFor(s)) || overview(s);
+    startCoach(smp.plan, `Here’s a problem from ${esc(secName(s))}: <b>${esc(smp.text)}</b>. You do each step; I’ll check it.`);
+  }
+  function resume() {
+    if (!paused) return bot('<p>There’s no problem in progress. Type a new one whenever you’re ready.</p>', starterChips());
+    coach = paused; paused = null; pending = null;
+    coachAsk('<p>Back to your problem.</p>');
+  }
   function startCoach(plan, lead) {
+    paused = null;
+    if (!plan.steps || !plan.steps.length) { coach = null; return bot(`${lead ? `<p>${lead}</p>` : ''}<h4>${plan.title}</h4><p>${plan.done}</p>`, UI.sec(plan.sec) ? chipsFor(UI.sec(plan.sec)) : starterChips()); }
     pending = null; coach = { plan, i: 0, tries: 0 }; lastPlan = plan; offer = null;
     const s = UI.sec(plan.sec); if (s) ctx = s;
     coachAsk(`${lead ? `<p>${lead}</p>` : ''}<h4>${plan.title}</h4>${plan.intro ? `<p>${plan.intro}</p>` : ''}`);
@@ -188,6 +203,12 @@
     }
     if (/^(yes|yeah|yep|yup|sure|ok|okay|please|let'?s (do it|go)|go|y|sounds good|alright)\b/.test(l) && n <= 4) { if (offer) { const o = offer; offer = null; o(); } else bot('<p>Great. What would you like to work on? Type a problem or name a section.</p>', starterChips()); return true; }
     if (/^(no|nope|nah|not now|no thanks|not really)\b/.test(l) && n <= 4) { offer = null; bot('<p>No problem. Ask me about any section, or type a problem when you have one.</p>'); return true; }
+    if (/^(back|continue|resume|go back|back to (my |the )?problem|where were we)\b/.test(l) && n <= 5 && paused) { resume(); return true; }
+    if (/(walk me through|give me a problem|give me one|practice problem|let'?s practice|quiz me|test me|try one|work one|do one together)/.test(l) && !/\d\s*[+\-*/=^]/.test(l)) {
+      const sm = sectionFrom(t), target = sm && sm.explicit ? UI.sec(sm.id === '5.0' ? '5' : sm.id) || (sm.ch === 5 ? UI.sec('5') : null) : ctx;
+      if (target) { walk(target); return true; }
+      bot('<p>Sure. Which section? Pick one, or type a number like 7.2.</p>', COURSE.map((id) => ({ label: id === '5' ? 'Ch 5' : id, run: () => walk(UI.sec(id)) }))); return true;
+    }
     if (/^(another|another one|one more|more|again|next|another example|give me another|similar)\b/.test(l) && n <= 5) {
       if (lastPlan && lastPlan.similar) { const tx = lastPlan.similar(), np = COACH.detect(tx); if (np && !np.fail) { startCoach(np, `Here’s another: <b>${esc(tx)}</b>.`); return true; } }
       if (ctx) { example(ctx); return true; }
@@ -206,22 +227,28 @@
   function reply(q) {
     const text = q.trim(); if (!text) return;
     if (coach) {
+      const l = text.toLowerCase().trim().replace(/[.!]+$/, '');
+      const sm = sectionFrom(text);
+      const sectionAsk = sm && sm.explicit && (/[a-z]{3,}/.test(l) || (COURSE.includes(sm.id) && coach.plan.steps[coach.i].check(text) !== 'ok'));
+      if (sectionAsk || (/\?$/.test(l) && l.split(/\s+/).length > 3 && !/^why\b/.test(l))) { paused = coach; coach = null; setPh(); }
+      else if (/^(hint|clue|help|give me a hint|i need a hint|a hint)$/.test(l)) return coachHint();
+      else if (/^why\b/.test(l) && l.split(/\s+/).length <= 6) return coachWhy();
+      else if (/^(show( me)?( this| the)?( step| answer| it)?( please)?|i don'?t know|idk|no idea|skip|skip it|tell me|just tell me|i give up|stuck|i'?m stuck|what is it|what'?s the answer)$/.test(l)) return coachShow();
+    }
+    if (coach) {
       const l = text.toLowerCase().trim();
-      if (/^(hint|clue|help|give me a hint|i need a hint|a hint)\b/.test(l)) return coachHint();
-      if (/^why\b/.test(l) && l.split(/\s+/).length <= 6) return coachWhy();
-      if (/(^show|show me|i don'?t know|^idk|no idea|^skip|tell me|i give up|^stuck|i'?m stuck|what is it|what'?s the answer)/.test(l)) return coachShow();
       if (/^(stop|cancel|quit|never ?mind|exit|end|start over|new question|forget it)\b/.test(l)) return coachStop();
       if (looksLikeAnswer(text)) {
         const st = coach.plan.steps[coach.i];
         if (st.check(text) !== 'ok' && /[\d)a-z]\s*([+*\/^=<>×÷]|-\s*\d)\s*[\d(a-zπ]/i.test(text)) { const np = COACH.detect(text); if (np && !np.fail) return startCoach(np, 'New problem. Let’s switch to this one.'); }
         return coachAnswer(text);
       }
-      coach = null; setPh(); // a new question: leave the current problem and answer it
+      paused = coach; coach = null; setPh(); // a new question: set the problem aside and answer it
     }
     if (pending) {
       const pl = text.toLowerCase().trim();
       if (/^(hint|clue|help|give me a hint|a hint)\b/.test(pl)) return bot(`<p>Hint: ${esc(pending.q.hint || 'Look back at the steps for this section.')}</p><p>Give it a try.</p>`);
-      if (/(^show|show me|i don'?t know|^idk|no idea|^skip|tell me|i give up|what'?s the answer|^why\b)/.test(pl)) { const { s: ps, q: pq } = pending; pending = null; setPh(); return bot(`<p>Here is how it works: ${esc(pq.why || '')}</p><p>Want to try another one?</p>`, [{ label: 'Yes, another quick check', run: () => quick(ps) }, ...chipsFor(ps).slice(2)]); }
+      if (/^(show( me)?( the)?( answer| it)?|i don'?t know|idk|no idea|skip|tell me|just tell me|i give up|what'?s the answer|why)\.?$/.test(pl)) { const { s: ps, q: pq } = pending; pending = null; setPh(); return bot(`<p>Here is how it works: ${esc(pq.why || '')}</p><p>Want to try another one?</p>`, [{ label: 'Yes, another quick check', run: () => quick(ps) }, ...chipsFor(ps).slice(2)]); }
       if (!looksLikeAnswer(text) && !(pending.q.type === 'choice' && pending.q.choices.some((c) => c.toLowerCase().replace(/\s/g, '') === text.toLowerCase().replace(/\s/g, '')))) { pending = null; setPh(); return reply(text); }
       const { s, q: qq } = pending; pending.tries++;
       const raw = qq.type === 'choice' ? (qq.choices.find((c) => c.toLowerCase().replace(/\s/g, '') === text.toLowerCase().replace(/\s/g, '')) || text) : text;
