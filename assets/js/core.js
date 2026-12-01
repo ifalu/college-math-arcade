@@ -21,7 +21,8 @@
   const fmt = (x, d = 4) => {
     if (typeof x === 'string') return x;
     const v = round(x, d);
-    const s = String(Math.abs(v));
+    let s = String(Math.abs(v));
+    if (/e/i.test(s)) s = Math.abs(v).toFixed(Math.max(d, 12)).replace(/\.?0+$/, '');
     return (v < 0 ? MINUS : '') + s;
   };
   const fmtFixed = (x, d) => { const v = round(x, d); return (v < 0 ? MINUS : '') + Math.abs(v).toFixed(d); };
@@ -91,8 +92,8 @@
     }
     const v = parseNumber(raw);
     if (isNaN(v)) return { ok: false, message: 'Enter a number. Fractions like 3/4 and decimals like 0.75 both work.' };
-    const tol = q.tol != null ? q.tol : 1e-6;
-    return { ok: Math.abs(v - q.answer) <= tol + 1e-9 };
+    const tol = q.tol != null ? q.tol : Math.max(1e-12, Math.min(1e-6, Math.abs(q.answer) * 1e-6));
+    return { ok: Math.abs(v - q.answer) <= tol + Math.abs(q.answer) * 1e-12 + 1e-15 };
   }
 
   // ---------- progress storage (works offline; fails quietly if blocked) ----------

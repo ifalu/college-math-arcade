@@ -5,10 +5,15 @@ Optional practice for the Madison College **College Mathematics** OER course she
 | Page | What it is | Link pattern |
 |---|---|---|
 | Explore | A guided, hands-on activity (sliders, diagrams, step-by-step questions) in the spirit of GeoGebra and Desmos activities | `explore.html?s=7.2` |
-| Play | A short game: tutorial, then three levels (Warm-up, Build, 90-second Challenge) with stars | `game.html?s=7.2` |
+| Play | A short tutorial, three practice levels (Warm-up, Build, 90-second Challenge) with stars and scores, plus two arcade games: **Meteor Defense** and **Target Gallery** | `game.html?s=7.2`, or straight to an arcade game with `game.html?s=7.2&mode=meteor` / `&mode=gallery` |
 | Textbook Tutor | A chat that explains concepts from the open textbooks. It does not solve homework problems | `tutor.html` or `tutor.html?s=7.2` |
 
 The home page (`index.html`) lists every section in course order, plus a **College Math+** area for fractions, rounding, integers, order of operations and percents.
+
+## Music, sound and high scores
+
+- The **Sound** button in the top bar turns on optional background music (Focus, Arcade or Calm) and game sound effects. Music is off by default. Everything is generated in the browser with the Web Audio API, so there are no audio files to license or download.
+- Every level and arcade game keeps a top-5 high-score table per section, with 3-letter initials. Scores stay on the student's device; there is no shared class leaderboard, because that would require a server.
 
 ## Privacy
 
